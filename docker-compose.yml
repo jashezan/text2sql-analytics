@@ -1,0 +1,172 @@
+services:
+  # Text2SQL Application (API Server)
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    container_name: text2sql_app_container
+    environment:
+      - DB_URL=postgresql://postgres:postgres@db:5432/northwind
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - REDIS_URL=redis://:supersecretpassword@redis:6379/0
+      - LOG_LEVEL=INFO
+    volumes:
+      # Mount data directory for persistence
+      - ./data:/app/data
+      # Mount logs for debugging
+      - ./logs:/app/logs
+      # Mount environment file for application configuration
+      - ./.env:/app/.env:ro
+    ports:
+      - "8000:8000"  # API server
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - db
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+      
+    # Override for development - mount source code for live reloading
+    # volumes:
+      # - .:/app
+      # - ./data:/app/data
+      # - ./logs:/app/logs
+    # environment:
+      # - LOG_LEVEL=DEBUG
+      # - PYTHONPATH=/app/src
+    # command: ["python", "-m", "src.api_server"]
+
+  # Development version (for debugging)
+  app-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    container_name: text2sql_app_dev_container
+    environment:
+      - DB_URL=postgresql://postgres:postgres@db:5432/northwind
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - REDIS_URL=redis://:supersecretpassword@redis:6379/0
+      - LOG_LEVEL=DEBUG
+    volumes:
+      # Mount source code for live reloading
+      - .:/app
+      # Mount data directory for persistence
+      - ./data:/app/data
+      # Mount logs for debugging
+      - ./logs:/app/logs
+    ports:
+      - "8000:8000"  # API server
+      - "5678:5678"  # Debug port
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - db
+    profiles:
+      - dev
+    command: ["python", "-m", "debugpy", "--listen", "0.0.0.0:5678", "--wait-for-client", "-m", "src.api_server"]
+
+  db:
+    container_name: postgres_db_container
+    image: postgres:17
+    environment:
+      POSTGRES_DB: northwind
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      # Named volume for PostgreSQL data (avoids permission issues)
+      - postgres_data:/var/lib/postgresql/data
+      # Initialization file from correct location
+      - ./data/raw/northwind.sql:/docker-entrypoint-initdb.d/northwind.sql
+      # Mount data directory for easy access
+      - ./data:/app/data
+    ports:
+      - 55432:5432
+    networks:
+      - db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d northwind"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  pgadmin:
+    container_name: pgadmin_container
+    image: dpage/pgadmin4
+    environment:
+      PGADMIN_DEFAULT_EMAIL: pgadmin4@pgadmin.org
+      PGADMIN_DEFAULT_PASSWORD: postgres
+      PGADMIN_LISTEN_PORT: 5050
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    volumes:
+      # Bind mount for pgAdmin user configuration
+      - ./docker/pgadmin_root_prefs:/root/.pgadmin
+      # Bind mount for pgAdmin working directory/session data
+      - ./docker/pgadmin_working_dir:/var/lib/pgadmin
+      # Mount data directory for easy access to SQL files
+      - ./data:/app/data
+    ports:
+      - 5050:5050
+    networks:
+      - db
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis_container
+    command: >
+      redis-server
+        --requirepass supersecretpassword
+        --appendonly yes
+        --appendfsync everysec
+        --save ""
+        --maxmemory 1gb
+        --maxmemory-policy noeviction
+        --maxclients 10000
+        --protected-mode no
+        --tcp-keepalive 60
+    restart: always
+    ports:
+      - "6379:6379"
+    environment:
+      - REDIS_PASSWORD=supersecretpassword
+    volumes:
+      - ./docker/redis:/data
+    networks:
+      - db
+
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: redisinsight_container
+    restart: always
+    ports:
+      - "5540:5540"
+    volumes:
+      - ./docker/redisinsight:/data
+    environment:
+      - REDIS_HOSTS=local:redis:6379:supersecretpassword
+    user: "1000:1000"
+    depends_on:
+      - redis
+    networks:
+      - db
+
+volumes:
+  postgres_data:
+
+networks:
+  db:
+    driver: bridge
